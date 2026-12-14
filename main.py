@@ -1,6 +1,8 @@
 import asyncio
 import os
+import sys
 from pathlib import Path
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
@@ -15,55 +17,65 @@ from modules.username_recon import scan_username
 
 console = Console()
 
-BANNER = r"""
-[bold green]
-  _                _        _  __     _ _ 
- | |    __ _  ___ / \   ___| |/ /__ _| (_)
- | |   / _` |/ __/ _ \ / __| ' // _` | | |
- | |__| (_| | (_/ ___ \ (__| . \ (_| | | |
- |_____\__,_|\___/_/   \_\___|_|\_\__,_|_|_|
+BANNER = """[bold green]
+  ██╗      █████╗  ██████╗ █████╗ ██╗  ██╗██╗  ██╗ █████╗ ██╗     ██╗
+  ██║     ██╔══██╗██╔════╝██╔══██╗██║ ██╔╝██║ ██╔╝██╔══██╗██║     ██║
+  ██║     ███████║██║     ███████║█████╔╝ █████╔╝ ███████║██║     ██║
+  ██║     ██╔══██║██║     ██╔══██║██╔═██╗ ██╔═██╗ ██╔══██║██║     ██║
+  ███████╗██║  ██║╚██████╗██║  ██║██║  ██╗██║  ██╗██║  ██║███████╗██║
+  ╚══════╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝
 [/bold green]
-[dim]All-in-One Modular OSINT Intelligence Toolkit[/dim]
-"""
+[dim white]          Modular OSINT & Digital Forensics CLI Toolkit[/dim white]"""
+
+STATUS_STYLES: dict[FindingStatus, str] = {
+    FindingStatus.FOUND: "bold green",
+    FindingStatus.NOT_FOUND: "dim red",
+    FindingStatus.UNKNOWN: "bold yellow",
+    FindingStatus.ERROR: "bold red",
+}
 
 
 def clear_screen() -> None:
-    """Membersihkan layar terminal secara konsisten di Windows maupun Linux/macOS."""
     os.system("cls" if os.name == "nt" else "clear")
-    console.clear()
 
 
 def show_banner() -> None:
     clear_screen()
     console.print(Panel.fit(BANNER, border_style="green"))
+    console.print()
 
 
 def render_findings_table(title: str, findings: list[OSINTFinding]) -> None:
-    table = Table(title=title, show_lines=True)
-    table.add_column("Source / Platform", style="cyan", no_wrap=True)
-    table.add_column("Status", style="bold", no_wrap=True)
-    table.add_column("Detail / Summary")
-    table.add_column("URL / Info")
+    table = Table(title=title, expand=True, border_style="green")
+    table.add_column("No", style="dim", width=4, justify="right")
+    table.add_column("Source", style="bold cyan", width=20)
+    table.add_column("Status", width=12)
+    table.add_column("URL / Target", style="blue", overflow="fold")
+    table.add_column("Detail / Summary", style="white", overflow="fold")
 
-    for item in findings:
-        status_color = {
-            FindingStatus.FOUND: "green",
-            FindingStatus.NOT_FOUND: "dim",
-            FindingStatus.UNKNOWN: "yellow",
-            FindingStatus.ERROR: "red",
-        }.get(item.status, "white")
+    for idx, item in enumerate(findings, start=1):
+        style = STATUS_STYLES.get(item.status, "white")
+        status_label = f"[{style}]{item.status.value}[/{style}]"
+        url_or_target = item.url or item.target or "-"
+        summary_text = item.summary or item.title or "-"
 
         table.add_row(
+            str(idx),
             item.source,
-            f"[{status_color}]{item.status.value}[/{status_color}]",
-            item.summary or "-",
-            item.url or "-",
+            status_label,
+            url_or_target,
+            summary_text,
         )
 
     console.print(table)
 
 
-def post_scan_actions(findings: list[OSINTFinding], module_prefix: str) -> str:
+def post_scan_actions(
+    findings: list[OSINTFinding],
+    module_prefix: str,
+    table_title: str | None = None,
+    export_findings_list: list[OSINTFinding] | None = None,
+) -> str:
     """
     Menangani aksi setelah hasil keluar:
     - Export ke JSON / CSV
@@ -71,11 +83,18 @@ def post_scan_actions(findings: list[OSINTFinding], module_prefix: str) -> str:
     - Kembali ke main menu ('menu')
     """
     last_message: str | None = None
+    title = table_title or f"Ringkasan Hasil ({module_prefix})"
+    data_to_export = export_findings_list if export_findings_list is not None else findings
 
     while True:
         clear_screen()
         console.print(Panel.fit(BANNER, border_style="green"))
-        render_findings_table(f"Ringkasan Hasil ({module_prefix})", findings)
+
+        if not findings:
+            console.print("\n[yellow]Tidak ada data untuk ditampilkan sesuai filter.[/yellow]")
+        else:
+            console.print()
+            render_findings_table(title, findings)
 
         if last_message:
             console.print(f"\n{last_message}")
@@ -84,18 +103,22 @@ def post_scan_actions(findings: list[OSINTFinding], module_prefix: str) -> str:
         console.print("\n[bold cyan]Aksi Lanjutan:[/bold cyan]")
         console.print("  [1] Export hasil ke JSON")
         console.print("  [2] Export hasil ke CSV")
-        console.print("  [3] Scan ulang dengan target lain")
+        console.print("  [3] Export hasil ke HTML")
+        console.print("  [4] Scan ulang dengan target lain")
         console.print("  [0] Kembali ke Main Menu")
 
-        action = Prompt.ask("Pilih aksi", choices=["1", "2", "3", "0"], default="0")
+        action = Prompt.ask("Pilih aksi", choices=["1", "2", "3", "4", "0"], default="0")
 
         if action == "1":
-            saved_path = export_findings(findings, fmt="json", prefix=module_prefix)
+            saved_path = export_findings(data_to_export, fmt="json", prefix=module_prefix)
             last_message = f"[bold green]✔ Berhasil disimpan ke:[/bold green] {saved_path}"
         elif action == "2":
-            saved_path = export_findings(findings, fmt="csv", prefix=module_prefix)
+            saved_path = export_findings(data_to_export, fmt="csv", prefix=module_prefix)
             last_message = f"[bold green]✔ Berhasil disimpan ke:[/bold green] {saved_path}"
         elif action == "3":
+            saved_path = export_findings(data_to_export, fmt="html", prefix=module_prefix)
+            last_message = f"[bold green]✔ Berhasil disimpan ke:[/bold green] {saved_path}"
+        elif action == "4":
             clear_screen()
             return "again"
         elif action == "0":
@@ -107,38 +130,41 @@ def handle_username_menu() -> None:
     while True:
         show_banner()
         console.print("[bold yellow]▶ Modul 1: Username & Social Footprint[/bold yellow]\n")
-        target = Prompt.ask("Masukkan target username (atau ketik [bold]0[/bold] untuk batal)").strip()
+        target = Prompt.ask(
+            "Masukkan username target (atau ketik [bold]0[/bold] untuk batal)"
+        ).strip()
 
         if target == "0" or not target:
             clear_screen()
             return
 
-        clear_screen()
-        console.print(Panel.fit(BANNER, border_style="green"))
-        only_found = Confirm.ask("Tampilkan hanya akun yang ditemukan (FOUND)?", default=False)
+        only_found = Confirm.ask("Tampilkan hanya akun yang ditemukan (FOUND)?", default=True)
 
         clear_screen()
         console.print(Panel.fit(BANNER, border_style="green"))
-        with console.status(f"[bold green]Melacak jejak '{target}' di berbagai platform...[/bold green]"):
-            findings = asyncio.run(scan_username(target, concurrency=10))
+        with console.status(f"[bold green]Melacak username '{target}'...[/bold green]"):
+            findings = asyncio.run(scan_username(target))
 
         display_data = (
-            [f for f in findings if f.status == FindingStatus.FOUND]
+            [item for item in findings if item.status == FindingStatus.FOUND]
             if only_found
             else findings
         )
+        title = (
+            f"Hasil OSINT Username: {target} [dim](FOUND saja)[/dim]"
+            if only_found
+            else f"Hasil OSINT Username: {target}"
+        )
 
-        clear_screen()
-        console.print(Panel.fit(BANNER, border_style="green"))
-        if not display_data:
-            console.print(f"\n[yellow]Tidak ada akun ditemukan untuk '{target}'.[/yellow]")
-        else:
-            console.print()
-            render_findings_table(f"Hasil OSINT Username: {target}", display_data)
-
-        next_step = post_scan_actions(findings, module_prefix=f"username_{target}")
+        next_step = post_scan_actions(
+            display_data,
+            module_prefix=f"username_{target}",
+            table_title=title,
+            export_findings_list=findings,
+        )
         if next_step == "menu":
             return
+
 
 def handle_domain_menu() -> None:
     while True:
@@ -157,15 +183,15 @@ def handle_domain_menu() -> None:
         with console.status(f"[bold green]Memetakan infrastruktur '{target}'...[/bold green]"):
             findings = asyncio.run(scan_domain_or_ip(target))
 
-        clear_screen()
-        console.print(Panel.fit(BANNER, border_style="green"))
-        console.print()
-        render_findings_table(f"Hasil Recon Domain / IP: {target}", findings)
-
-        next_step = post_scan_actions(findings, module_prefix=f"domain_{target}")
+        next_step = post_scan_actions(
+            findings,
+            module_prefix=f"domain_{target}",
+            table_title=f"Hasil Recon Domain / IP: {target}",
+        )
         if next_step == "menu":
             return
-        
+
+
 def handle_email_menu() -> None:
     while True:
         show_banner()
@@ -183,15 +209,15 @@ def handle_email_menu() -> None:
         with console.status(f"[bold green]Menganalisis email '{target}'...[/bold green]"):
             findings = asyncio.run(scan_email(target))
 
-        clear_screen()
-        console.print(Panel.fit(BANNER, border_style="green"))
-        console.print()
-        render_findings_table(f"Hasil Intelijen Email: {target}", findings)
-
-        next_step = post_scan_actions(findings, module_prefix=f"email_{target}")
+        next_step = post_scan_actions(
+            findings,
+            module_prefix=f"email_{target}",
+            table_title=f"Hasil Intelijen Email: {target}",
+        )
         if next_step == "menu":
             return
-        
+
+
 def handle_file_menu() -> None:
     while True:
         show_banner()
@@ -209,15 +235,17 @@ def handle_file_menu() -> None:
         with console.status(f"[bold green]Menganalisis metadata & hash file '{target}'...[/bold green]"):
             findings = asyncio.run(scan_file(target))
 
-        clear_screen()
-        console.print(Panel.fit(BANNER, border_style="green"))
-        console.print()
-        render_findings_table(f"Hasil Forensik File: {target}", findings)
+        cleaned_path = target.strip('"').strip("'")
+        safe_prefix = Path(cleaned_path).stem or "file"
 
-        safe_prefix = Path(target.strip().strip('"').strip("'")).stem or "file"
-        next_step = post_scan_actions(findings, module_prefix=f"file_{safe_prefix}")
+        next_step = post_scan_actions(
+            findings,
+            module_prefix=f"file_{safe_prefix}",
+            table_title=f"Hasil Forensik File: {cleaned_path}",
+        )
         if next_step == "menu":
             return
+
 
 def main_menu() -> None:
     while True:
@@ -241,8 +269,8 @@ def main_menu() -> None:
             handle_file_menu()
         elif choice == "0":
             clear_screen()
-            console.print("\n[bold green]Terima kasih telah menggunakan LacakKali.[/bold green]")
-            break
+            console.print("[bold green]Terima kasih telah menggunakan LacakKali. Sampai jumpa![/bold green]")
+            sys.exit(0)
 
 
 if __name__ == "__main__":
@@ -250,4 +278,5 @@ if __name__ == "__main__":
         main_menu()
     except KeyboardInterrupt:
         clear_screen()
-        console.print("\n[bold red]Program dihentikan oleh pengguna.[/bold red]")
+        console.print("\n[yellow]Program dihentikan oleh pengguna.[/yellow]")
+        sys.exit(0)
