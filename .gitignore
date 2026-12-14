@@ -1,0 +1,21 @@
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Python & Pytest cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Output hasil scan OSINT (jangan sampai data target terpublikasi)
+exports/
+
+# Konfigurasi rahasia / API key
+.env
+
+# Artefak build jika nanti di-package
+build/
+dist/
+*.spec

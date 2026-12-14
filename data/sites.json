@@ -1,0 +1,41 @@
+[
+  {
+    "name": "GitHub",
+    "url_template": "https://github.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "GitLab",
+    "url_template": "https://gitlab.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Reddit",
+    "url_template": "https://www.reddit.com/user/{username}/",
+    "detection": "not_found_text",
+    "not_found_strings": [
+      "Sorry, nobody on Reddit goes by that name.",
+      "This account has been banned"
+    ]
+  },
+  {
+    "name": "Dev.to",
+    "url_template": "https://dev.to/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Medium",
+    "url_template": "https://medium.com/@{username}",
+    "detection": "not_found_text",
+    "not_found_strings": [
+      "PAGE NOT FOUND",
+      "Out of nothing, something."
+    ]
+  }
+]
