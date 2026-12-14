@@ -27,6 +27,11 @@ def _extract_page_title(html: str) -> str | None:
     return None
 
 
+def _is_redirect_to_error(final_url: str, error_url_markers: list[str]) -> bool:
+    lowered_url = final_url.lower()
+    return any(marker.lower() in lowered_url for marker in error_url_markers if marker)
+
+
 async def _check_single_site(
     client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
@@ -36,6 +41,7 @@ async def _check_single_site(
     url = site["url_template"].format(username=username)
     site_name = site["name"]
     detection = site.get("detection", "status_code")
+    error_url_markers = site.get("error_url_contains", [])
 
     headers = {
         "User-Agent": random.choice(USER_AGENTS),
@@ -46,10 +52,15 @@ async def _check_single_site(
     async with semaphore:
         try:
             response = await client.get(url, headers=headers)
+            final_url = str(response.url)
             body_text = response.text
             title = _extract_page_title(body_text)
+            redirected_to_error = _is_redirect_to_error(final_url, error_url_markers)
 
-            if detection == "not_found_text":
+            if redirected_to_error:
+                status = FindingStatus.NOT_FOUND
+                summary = "Diarahkan ke halaman login/error (profil tidak ditemukan)"
+            elif detection == "not_found_text":
                 not_found_markers = site.get("not_found_strings", [])
                 is_missing = any(marker.lower() in body_text.lower() for marker in not_found_markers)
 
@@ -82,10 +93,15 @@ async def _check_single_site(
                 target=username,
                 source=site_name,
                 status=status,
-                url=url if status == FindingStatus.FOUND else None,
+                url=final_url if status == FindingStatus.FOUND else None,
                 title=title if status == FindingStatus.FOUND else None,
                 summary=summary,
-                metadata={"http_status": response.status_code},
+                metadata={
+                    "http_status": response.status_code,
+                    "requested_url": url,
+                    "final_url": final_url,
+                    "redirected_to_error": redirected_to_error,
+                },
             )
 
         except httpx.TimeoutException:
@@ -96,6 +112,7 @@ async def _check_single_site(
                 source=site_name,
                 status=FindingStatus.ERROR,
                 summary="Request timeout",
+                metadata={"requested_url": url},
             )
         except httpx.RequestError as exc:
             return OSINTFinding(
@@ -105,6 +122,7 @@ async def _check_single_site(
                 source=site_name,
                 status=FindingStatus.ERROR,
                 summary=f"Network error: {type(exc).__name__}",
+                metadata={"requested_url": url},
             )
 
 

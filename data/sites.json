@@ -23,8 +23,239 @@
     ]
   },
   {
+    "name": "Mastodon.social",
+    "url_template": "https://mastodon.social/@{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Bluesky",
+    "url_template": "https://bsky.app/profile/{username}.bsky.social",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Lemmy.world",
+    "url_template": "https://lemmy.world/u/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Pinterest",
+    "url_template": "https://www.pinterest.com/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Tumblr",
+    "url_template": "https://{username}.tumblr.com/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Flickr",
+    "url_template": "https://www.flickr.com/people/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Vimeo",
+    "url_template": "https://vimeo.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "SoundCloud",
+    "url_template": "https://soundcloud.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Bandcamp",
+    "url_template": "https://bandcamp.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Mixcloud",
+    "url_template": "https://www.mixcloud.com/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Last.fm",
+    "url_template": "https://www.last.fm/user/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Dribbble",
+    "url_template": "https://dribbble.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Behance",
+    "url_template": "https://www.behance.net/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "ArtStation",
+    "url_template": "https://www.artstation.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "DeviantArt",
+    "url_template": "https://www.deviantart.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Scratch",
+    "url_template": "https://scratch.mit.edu/users/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "itch.io",
+    "url_template": "https://{username}.itch.io/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "GameJolt",
+    "url_template": "https://gamejolt.com/@{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Speedrun.com",
+    "url_template": "https://www.speedrun.com/user/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Chess.com",
+    "url_template": "https://www.chess.com/member/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Lichess",
+    "url_template": "https://lichess.org/@/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "MyAnimeList",
+    "url_template": "https://myanimelist.net/profile/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "AniList",
+    "url_template": "https://anilist.co/user/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Letterboxd",
+    "url_template": "https://letterboxd.com/{username}/",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Trakt",
+    "url_template": "https://trakt.tv/users/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Goodreads",
+    "url_template": "https://www.goodreads.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Buy Me a Coffee",
+    "url_template": "https://buymeacoffee.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Ko-fi",
+    "url_template": "https://ko-fi.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Patreon",
+    "url_template": "https://www.patreon.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Linktree",
+    "url_template": "https://linktr.ee/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "About.me",
+    "url_template": "https://about.me/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "SlideShare",
+    "url_template": "https://www.slideshare.net/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
     "name": "Dev.to",
     "url_template": "https://dev.to/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Hashnode",
+    "url_template": "https://hashnode.com/@{username}",
     "detection": "status_code",
     "found_codes": [200],
     "not_found_codes": [404]
@@ -37,5 +268,90 @@
       "PAGE NOT FOUND",
       "Out of nothing, something."
     ]
+  },
+  {
+    "name": "Substack",
+    "url_template": "https://substack.com/@{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "HackerNews",
+    "url_template": "https://news.ycombinator.com/user?id={username}",
+    "detection": "not_found_text",
+    "not_found_strings": [
+      "No such user."
+    ]
+  },
+  {
+    "name": "Keybase",
+    "url_template": "https://keybase.io/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Gravatar",
+    "url_template": "https://gravatar.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "SpeakerDeck",
+    "url_template": "https://speakerdeck.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Kaggle",
+    "url_template": "https://www.kaggle.com/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Hugging Face",
+    "url_template": "https://huggingface.co/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "CodePen",
+    "url_template": "https://codepen.io/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Replit",
+    "url_template": "https://replit.com/@{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Tellonym",
+    "url_template": "https://tellonym.me/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Wattpad",
+    "url_template": "https://www.wattpad.com/user/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
+  },
+  {
+    "name": "Archive of Our Own",
+    "url_template": "https://archiveofourown.org/users/{username}",
+    "detection": "status_code",
+    "found_codes": [200],
+    "not_found_codes": [404]
   }
 ]
