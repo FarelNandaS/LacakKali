@@ -14,6 +14,7 @@ from core.models import FindingStatus, OSINTFinding
 from modules.domain_recon import scan_domain_or_ip
 from modules.email_intel import scan_email
 from modules.file_forensics import scan_file
+from modules.ip_recon import scan_ip_address
 from modules.phone_recon import scan_phone_number
 from modules.username_recon import scan_username
 
@@ -273,16 +274,42 @@ def handle_phone_menu() -> None:
         if next_step == "menu":
             return
         
+def handle_ip_menu() -> None:
+    while True:
+        show_banner()
+        console.print("[bold yellow]▶ Modul 6: IP Scan[/bold yellow]\n")
+        target = Prompt.ask(
+            "Masukkan alamat IPv4 atau IPv6 (contoh: 8.8.8.8, [bold]0[/bold] untuk batal)"
+        ).strip()
+
+        if target == "0" or not target:
+            clear_screen()
+            return
+
+        check_ports = Confirm.ask("Pindai port umum secara asinkron?", default=True)
+        clear_screen()
+        console.print(Panel.fit(BANNER, border_style="green"))
+        with console.status(f"[bold green]Memindai alamat IP '{target}'...[/bold green]"):
+            findings = asyncio.run(scan_ip_address(target, check_ports=check_ports))
+
+        next_step = post_scan_actions(
+            findings,
+            module_prefix=f"ip_{target}",
+            table_title=f"Hasil Scan IP: {target}",
+        )
+        if next_step == "menu":
+            return
 
 def main_menu() -> None:
     while True:
         show_banner()
         console.print("[bold white]Pilih Modul Investigasi:[/bold white]")
         console.print("  [1] Username & Social Footprint")
-        console.print("  [2] Domain & IP Recon")
+        console.print("  [2] Domain & Network Recon")
         console.print("  [3] Email & Breach Intelligence")
         console.print("  [4] Metadata & File Forensics")
         console.print("  [5] Phone Number Scan")
+        console.print("  [6] IP Scan")
         console.print("  [0] Keluar")
 
         choice = Prompt.ask("\nMasukkan pilihan", choices=["1", "2", "3", "4", "5", "6", "0"], default="1")
@@ -297,6 +324,8 @@ def main_menu() -> None:
             handle_file_menu()
         elif choice == "5":
             handle_phone_menu()
+        elif choice == "6":
+            handle_ip_menu()
         elif choice == "0":
             clear_screen()
             console.print("[bold green]Terima kasih telah menggunakan LacakKali. Sampai jumpa![/bold green]")
