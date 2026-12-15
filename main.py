@@ -11,7 +11,7 @@ from rich.table import Table
 from core.exporter import export_findings
 from core.models import FindingStatus, OSINTFinding
 
-from modules.domain_recon import scan_domain_or_ip
+from modules.domain_recon import scan_domain
 from modules.email_intel import scan_email
 from modules.file_forensics import scan_file
 from modules.ip_recon import scan_ip_address
@@ -172,9 +172,9 @@ def handle_username_menu() -> None:
 def handle_domain_menu() -> None:
     while True:
         show_banner()
-        console.print("[bold yellow]▶ Modul 2: Domain & Network Recon[/bold yellow]\n")
+        console.print("[bold yellow]▶ Modul 2: Domain Recon[/bold yellow]\n")
         target = Prompt.ask(
-            "Masukkan target domain atau IP (contoh: example.com atau 8.8.8.8, [bold]0[/bold] untuk batal)"
+            "Masukkan target domain (contoh: example.com, [bold]0[/bold] untuk batal)"
         ).strip()
 
         if target == "0" or not target:
@@ -184,12 +184,12 @@ def handle_domain_menu() -> None:
         clear_screen()
         console.print(Panel.fit(BANNER, border_style="green"))
         with console.status(f"[bold green]Memetakan infrastruktur '{target}'...[/bold green]"):
-            findings = asyncio.run(scan_domain_or_ip(target))
+            findings = asyncio.run(scan_domain(target))
 
         next_step = post_scan_actions(
             findings,
             module_prefix=f"domain_{target}",
-            table_title=f"Hasil Recon Domain / IP: {target}",
+            table_title=f"Hasil Recon Domain: {target}",
         )
         if next_step == "menu":
             return
@@ -305,7 +305,7 @@ def main_menu() -> None:
         show_banner()
         console.print("[bold white]Pilih Modul Investigasi:[/bold white]")
         console.print("  [1] Username & Social Footprint")
-        console.print("  [2] Domain & Network Recon")
+        console.print("  [2] Domain Recon")
         console.print("  [3] Email & Breach Intelligence")
         console.print("  [4] Metadata & File Forensics")
         console.print("  [5] Phone Number Scan")

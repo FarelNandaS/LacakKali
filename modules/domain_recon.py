@@ -11,107 +11,193 @@ import whois
 
 from core.models import FindingStatus, OSINTFinding
 
-DNS_RECORD_TYPES = ("A", "AAAA", "MX", "NS", "TXT")
-MAX_SUBDOMAINS_DISPLAY = 25
+DOMAIN_PATTERN = re.compile(
+    r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+)
 
 
-def normalize_target(raw_target: str) -> tuple[str, bool]:
+def normalize_domain_target(raw_target: str) -> tuple[str | None, str | None]:
     """
-    Membersihkan input menjadi host/domain atau IP.
-    Mengembalikan (host_bersih, is_ip).
+    Membersihkan dan memvalidasi input khusus domain.
+    Mengembalikan (domain_bersih, error_reason).
+    Jika error_reason tidak None, berarti input bukan domain valid (termasuk jika berupa IP).
     """
+    if not raw_target or not raw_target.strip():
+        return None, "Target domain tidak boleh kosong"
+
     cleaned = raw_target.strip().lower()
     if "://" in cleaned:
         parsed = urlparse(cleaned)
-        cleaned = parsed.hostname or cleaned
+        cleaned = parsed.hostname or ""
     else:
         cleaned = cleaned.split("/")[0]
         if cleaned.startswith("[") and "]" in cleaned:
             cleaned = cleaned[1 : cleaned.index("]")]
         elif cleaned.count(":") == 1:
-            # Hanya potong port jika formatnya host:port (bukan IPv6 multi-colon)
             cleaned = cleaned.split(":", 1)[0]
 
     cleaned = cleaned.rstrip(".")
 
+    if not cleaned:
+        return None, "Format domain tidak valid"
+
+    # Tolak alamat IPv4 maupun IPv6 karena modul ini khusus domain
     try:
         ipaddress.ip_address(cleaned)
-        return cleaned, True
+        return None, "Input berupa alamat IP tidak didukung di modul domain_recon; gunakan modul IP Scan"
     except ValueError:
-        return cleaned, False
+        pass
+
+    if not DOMAIN_PATTERN.match(cleaned):
+        return None, f"'{cleaned}' bukan nama domain yang valid"
+
+    return cleaned, None
 
 
-def _is_valid_domain(domain: str) -> bool:
-    if not domain or "." not in domain or len(domain) > 253:
-        return False
-    pattern = re.compile(
-        r"^(?=.{1,253}$)(?!-)([a-z0-9-]{1,63}(?<!-)\.)+[a-z]{2,63}$"
-    )
-    return bool(pattern.match(domain))
-
-
-def _lookup_whois(domain: str) -> dict[str, Any]:
-    data = whois.whois(domain)
-
-    def _first_or_list(val: Any) -> Any:
-        if isinstance(val, list):
-            unique_items = []
-            for item in val:
-                s = str(item).strip()
-                if s and s not in unique_items:
-                    unique_items.append(s)
-            return unique_items[:5] if len(unique_items) > 1 else (unique_items[0] if unique_items else None)
-        return str(val).strip() if val is not None else None
-
-    return {
-        "registrar": _first_or_list(getattr(data, "registrar", None)),
-        "creation_date": _first_or_list(getattr(data, "creation_date", None)),
-        "expiration_date": _first_or_list(getattr(data, "expiration_date", None)),
-        "name_servers": _first_or_list(getattr(data, "name_servers", None)),
-        "org": _first_or_list(getattr(data, "org", None)),
-        "country": _first_or_list(getattr(data, "country", None)),
-    }
-
-
-def _query_dns_records(domain: str) -> dict[str, list[str]]:
+def _query_dns_sync(domain: str) -> list[OSINTFinding]:
+    record_types = ["A", "AAAA", "MX", "NS", "TXT"]
     resolver = dns.resolver.Resolver()
-    resolver.lifetime = 4.0
-    resolver.timeout = 2.0
+    resolver.timeout = 4.0
+    resolver.lifetime = 6.0
 
-    records: dict[str, list[str]] = {}
-    for rtype in DNS_RECORD_TYPES:
+    findings: list[OSINTFinding] = []
+    for rtype in record_types:
         try:
             answers = resolver.resolve(domain, rtype)
-            values = [rdata.to_text().strip('"') for rdata in answers]
-            if values:
-                records[rtype] = values
-        except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.resolver.NoNameservers, dns.exception.Timeout):
-            continue
-        except Exception:
-            continue
-    return records
+            values: list[str] = []
+            for rdata in answers:
+                if rtype == "MX":
+                    values.append(f"{rdata.preference} {str(rdata.exchange).rstrip('.')}")
+                elif rtype == "TXT":
+                    txt_parts = [
+                        part.decode("utf-8", errors="replace") if isinstance(part, bytes) else str(part)
+                        for part in getattr(rdata, "strings", [str(rdata)])
+                    ]
+                    values.append("".join(txt_parts).strip('"'))
+                else:
+                    values.append(str(rdata).rstrip("."))
+
+            findings.append(
+                OSINTFinding(
+                    module="domain_recon",
+                    category="domain_infra",
+                    target=domain,
+                    source=f"DNS {rtype}",
+                    status=FindingStatus.FOUND if values else FindingStatus.NOT_FOUND,
+                    summary=", ".join(values[:6]) if values else f"Tidak ada record {rtype}",
+                    metadata={"record_type": rtype, "records": values, "count": len(values)},
+                )
+            )
+        except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+            findings.append(
+                OSINTFinding(
+                    module="domain_recon",
+                    category="domain_infra",
+                    target=domain,
+                    source=f"DNS {rtype}",
+                    status=FindingStatus.NOT_FOUND,
+                    summary=f"Tidak ada record {rtype}",
+                    metadata={"record_type": rtype, "records": [], "count": 0},
+                )
+            )
+        except dns.exception.DNSException as exc:
+            findings.append(
+                OSINTFinding(
+                    module="domain_recon",
+                    category="domain_infra",
+                    target=domain,
+                    source=f"DNS {rtype}",
+                    status=FindingStatus.ERROR,
+                    summary=f"Gagal query DNS {rtype}: {type(exc).__name__}",
+                    metadata={"record_type": rtype},
+                )
+            )
+
+    return findings
+
+
+def _query_whois_sync(domain: str) -> OSINTFinding:
+    try:
+        info = whois.whois(domain)
+        get_field = info.get if isinstance(info, dict) else lambda key: getattr(info, key, None)
+        registrar_value = get_field("registrar")
+        registrar = registrar_value if isinstance(registrar_value, str) else (
+            registrar_value[0] if isinstance(registrar_value, list) and registrar_value else None
+        )
+        creation_value = get_field("creation_date")
+        creation_date = creation_value[0] if isinstance(creation_value, list) and creation_value else creation_value
+        expiration_value = get_field("expiration_date")
+        expiration_date = expiration_value[0] if isinstance(expiration_value, list) and expiration_value else expiration_value
+
+        domain_name = get_field("domain_name")
+        if not registrar and not creation_date and not domain_name:
+            return OSINTFinding(
+                module="domain_recon",
+                category="domain_infra",
+                target=domain,
+                source="WHOIS",
+                status=FindingStatus.NOT_FOUND,
+                summary="Data WHOIS tidak ditemukan atau disembunyikan",
+            )
+
+        summary_parts = []
+        if registrar:
+            summary_parts.append(f"Registrar: {registrar}")
+        if creation_date:
+            summary_parts.append(f"Created: {creation_date}")
+        if expiration_date:
+            summary_parts.append(f"Expires: {expiration_date}")
+
+        return OSINTFinding(
+            module="domain_recon",
+            category="domain_infra",
+            target=domain,
+            source="WHOIS",
+            status=FindingStatus.FOUND,
+            summary=" | ".join(summary_parts) if summary_parts else "Data WHOIS tersedia",
+            metadata={
+                "domain_name": domain_name,
+                "registrar": registrar,
+                "creation_date": str(creation_date) if creation_date else None,
+                "expiration_date": str(expiration_date) if expiration_date else None,
+                "name_servers": get_field("name_servers"),
+            },
+        )
+    except Exception as exc:
+        return OSINTFinding(
+            module="domain_recon",
+            category="domain_infra",
+            target=domain,
+            source="WHOIS",
+            status=FindingStatus.ERROR,
+            summary=f"Gagal mengambil WHOIS: {type(exc).__name__}",
+        )
 
 
 async def _fetch_subdomains(client: httpx.AsyncClient, domain: str) -> OSINTFinding:
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
     try:
-        resp = await client.get(url, timeout=15.0)
+        resp = await client.get(url)
         if resp.status_code != 200:
             return OSINTFinding(
                 module="domain_recon",
-                category="domain_network",
+                category="domain_infra",
                 target=domain,
                 source="crt.sh",
                 status=FindingStatus.ERROR,
-                summary=f"HTTP {resp.status_code} saat mengambil Certificate Transparency",
+                summary=f"HTTP {resp.status_code} dari crt.sh",
             )
 
-        payload = resp.json()
+        payload: list[dict[str, Any]] = resp.json()
         subdomains: set[str] = set()
-        for entry in payload if isinstance(payload, list) else []:
-            name_value = str(entry.get("name_value", ""))
-            for line in name_value.splitlines():
-                candidate = line.strip().lower().lstrip("*.")
+
+        for entry in payload:
+            raw_names = str(entry.get("name_value") or "")
+            for line in raw_names.splitlines():
+                candidate = line.strip().lower()
+                while candidate.startswith("*."):
+                    candidate = candidate[2:]
+                candidate = candidate.rstrip(".")
                 if candidate == domain or candidate.endswith(f".{domain}"):
                     subdomains.add(candidate)
 
@@ -119,223 +205,71 @@ async def _fetch_subdomains(client: httpx.AsyncClient, domain: str) -> OSINTFind
         if not sorted_subs:
             return OSINTFinding(
                 module="domain_recon",
-                category="domain_network",
+                category="domain_infra",
                 target=domain,
                 source="crt.sh",
                 status=FindingStatus.NOT_FOUND,
-                summary="Tidak ada subdomain tercatat di crt.sh",
+                summary="Tidak ada subdomain ditemukan di crt.sh",
+                metadata={"subdomains": [], "total_count": 0},
             )
 
-        preview = ", ".join(sorted_subs[:5])
-        suffix = f" (+{len(sorted_subs) - 5} lainnya)" if len(sorted_subs) > 5 else ""
         return OSINTFinding(
             module="domain_recon",
-            category="domain_network",
+            category="domain_infra",
             target=domain,
             source="crt.sh",
             status=FindingStatus.FOUND,
-            url=f"https://crt.sh/?q=%25.{domain}",
-            summary=f"{len(sorted_subs)} subdomain: {preview}{suffix}",
-            metadata={
-                "total_count": len(sorted_subs),
-                "subdomains": sorted_subs[:MAX_SUBDOMAINS_DISPLAY],
-            },
+            summary=f"Ditemukan {len(sorted_subs)} subdomain unik: {', '.join(sorted_subs[:5])}",
+            metadata={"subdomains": sorted_subs, "total_count": len(sorted_subs)},
         )
     except httpx.TimeoutException:
         return OSINTFinding(
             module="domain_recon",
-            category="domain_network",
+            category="domain_infra",
             target=domain,
             source="crt.sh",
             status=FindingStatus.ERROR,
-            summary="Timeout saat mengakses crt.sh",
+            summary="Timeout saat query subdomain ke crt.sh",
         )
     except Exception as exc:
         return OSINTFinding(
             module="domain_recon",
-            category="domain_network",
+            category="domain_infra",
             target=domain,
             source="crt.sh",
             status=FindingStatus.ERROR,
-            summary=f"Gagal memuat subdomain: {type(exc).__name__}",
+            summary=f"Gagal memproses data crt.sh: {type(exc).__name__}",
         )
 
 
-async def _fetch_ip_info(client: httpx.AsyncClient, target_label: str, ip_addr: str) -> OSINTFinding:
-    url = f"http://ip-api.com/json/{ip_addr}"
-    try:
-        resp = await client.get(url, timeout=8.0)
-        if resp.status_code != 200:
-            return OSINTFinding(
-                module="domain_recon",
-                category="domain_network",
-                target=target_label,
-                source="IP Geolocation",
-                status=FindingStatus.ERROR,
-                summary=f"HTTP {resp.status_code} dari layanan IP lookup",
-            )
-
-        data = resp.json()
-        if data.get("status") != "success":
-            return OSINTFinding(
-                module="domain_recon",
-                category="domain_network",
-                target=target_label,
-                source="IP Geolocation",
-                status=FindingStatus.NOT_FOUND,
-                summary=data.get("message", "Informasi IP tidak tersedia"),
-            )
-
-        city = data.get("city") or "-"
-        country = data.get("country") or "-"
-        isp = data.get("isp") or "-"
-        asn = data.get("as") or "-"
-
-        return OSINTFinding(
-            module="domain_recon",
-            category="domain_network",
-            target=target_label,
-            source="IP Geolocation",
-            status=FindingStatus.FOUND,
-            summary=f"{ip_addr} | {city}, {country} | {isp}",
-            metadata={
-                "ip": ip_addr,
-                "country": country,
-                "region": data.get("regionName"),
-                "city": city,
-                "isp": isp,
-                "asn": asn,
-                "lat": data.get("lat"),
-                "lon": data.get("lon"),
-            },
-        )
-    except Exception as exc:
-        return OSINTFinding(
-            module="domain_recon",
-            category="domain_network",
-            target=target_label,
-            source="IP Geolocation",
-            status=FindingStatus.ERROR,
-            summary=f"Gagal mengambil info IP: {type(exc).__name__}",
-        )
-
-
-async def scan_domain_or_ip(raw_target: str) -> list[OSINTFinding]:
-    host, is_ip = normalize_target(raw_target)
-    findings: list[OSINTFinding] = []
-
-    if not is_ip and not _is_valid_domain(host):
+async def scan_domain(raw_target: str, timeout: float = 12.0) -> list[OSINTFinding]:
+    """Entry point asinkron khusus analisis domain (menolak alamat IP)."""
+    domain, err = normalize_domain_target(raw_target)
+    if err or domain is None:
         return [
             OSINTFinding(
                 module="domain_recon",
-                category="domain_network",
-                target=raw_target,
-                source="Input Validator",
+                category="domain_infra",
+                target=raw_target.strip(),
+                source="Domain Validator",
                 status=FindingStatus.ERROR,
-                summary="Format domain atau IP address tidak valid",
+                summary=err or "Input domain tidak valid",
             )
         ]
 
-    headers = {"User-Agent": "LacakKali-OSINT/1.0"}
-    async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
-        if is_ip:
-            ip_finding = await _fetch_ip_info(client, host, host)
-            return [ip_finding]
+    dns_task = asyncio.to_thread(_query_dns_sync, domain)
+    whois_task = asyncio.to_thread(_query_whois_sync, domain)
 
-        whois_task = asyncio.to_thread(_lookup_whois, host)
-        dns_task = asyncio.to_thread(_query_dns_records, host)
-        sub_task = _fetch_subdomains(client, host)
-
-        whois_res, dns_res, sub_finding = await asyncio.gather(
-            whois_task, dns_task, sub_task, return_exceptions=True
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        headers={"User-Agent": "LacakKali-OSINT/1.0"},
+    ) as client:
+        sub_task = _fetch_subdomains(client, domain)
+        dns_findings, whois_finding, sub_finding = await asyncio.gather(
+            dns_task,
+            whois_task,
+            sub_task,
         )
 
-        # 1. WHOIS
-        if isinstance(whois_res, Exception):
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="WHOIS",
-                    status=FindingStatus.ERROR,
-                    summary=f"WHOIS gagal: {type(whois_res).__name__}",
-                )
-            )
-        else:
-            registrar = whois_res.get("registrar") or "Tidak diketahui"
-            exp = whois_res.get("expiration_date") or "-"
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="WHOIS",
-                    status=FindingStatus.FOUND if whois_res.get("registrar") else FindingStatus.UNKNOWN,
-                    summary=f"Registrar: {registrar} | Exp: {exp}",
-                    metadata=whois_res,
-                )
-            )
-
-        # 2. DNS Records
-        resolved_ips: list[str] = []
-        if isinstance(dns_res, Exception):
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="DNS Resolver",
-                    status=FindingStatus.ERROR,
-                    summary=f"DNS query gagal: {type(dns_res).__name__}",
-                )
-            )
-        elif not dns_res:
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="DNS Resolver",
-                    status=FindingStatus.NOT_FOUND,
-                    summary="Tidak ada record DNS utama ditemukan",
-                )
-            )
-        else:
-            resolved_ips = list(dns_res.get("A", []))
-            ringkasan_dns = ", ".join(
-                f"{k}({len(v)})" for k, v in dns_res.items()
-            )
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="DNS Resolver",
-                    status=FindingStatus.FOUND,
-                    summary=ringkasan_dns,
-                    metadata=dns_res,
-                )
-            )
-
-        # 3. Subdomains
-        if isinstance(sub_finding, Exception):
-            findings.append(
-                OSINTFinding(
-                    module="domain_recon",
-                    category="domain_network",
-                    target=host,
-                    source="crt.sh",
-                    status=FindingStatus.ERROR,
-                    summary=f"Subdomain lookup gagal: {type(sub_finding).__name__}",
-                )
-            )
-        else:
-            findings.append(sub_finding)
-
-        # 4. IP Geolocation dari record A pertama (jika ada)
-        if resolved_ips:
-            ip_finding = await _fetch_ip_info(client, host, resolved_ips[0])
-            findings.append(ip_finding)
-
-    return findings
+    return [*dns_findings, whois_finding, sub_finding]
