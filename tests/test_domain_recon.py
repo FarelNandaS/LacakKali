@@ -1,171 +1,162 @@
 from unittest.mock import AsyncMock, MagicMock, patch
+import dns.exception
+import dns.resolver
 import httpx
 import pytest
 
 from core.models import FindingStatus
 from modules.domain_recon import (
-    _fetch_ip_info,
     _fetch_subdomains,
-    _is_valid_domain,
-    normalize_target,
-    scan_domain_or_ip,
+    _query_dns_sync,
+    _query_whois_sync,
+    normalize_domain_target,
+    scan_domain,
 )
 
 
 class DummyResponse:
-    def __init__(self, status_code: int, json_data=None, text: str = ""):
+    def __init__(self, status_code: int, payload: object = None):
         self.status_code = status_code
-        self._json_data = json_data
-        self.text = text
+        self._payload = payload
 
     def json(self):
-        if isinstance(self._json_data, Exception):
-            raise self._json_data
-        return self._json_data
+        return self._payload
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected_host", "expected_is_ip"),
+    ("raw", "expected_domain", "expect_error"),
     [
-        ("  Example.COM  ", "example.com", False),
-        ("https://sub.example.com/path?x=1", "sub.example.com", False),
-        ("http://example.com:8080/test", "example.com", False),
+        ("Example.COM", "example.com", False),
+        ("https://sub.example.co.id:8443/path?x=1", "sub.example.co.id", False),
         ("example.com.", "example.com", False),
-        ("8.8.8.8", "8.8.8.8", True),
-        ("2001:4860:4860::8888", "2001:4860:4860::8888", True),
+        ("8.8.8.8", None, True),
+        ("2001:4860:4860::8888", None, True),
+        ("http://192.168.1.1/admin", None, True),
+        ("", None, True),
+        ("not_a_valid_domain", None, True),
     ],
 )
-def test_normalize_target(raw: str, expected_host: str, expected_is_ip: bool):
-    host, is_ip = normalize_target(raw)
-    assert host == expected_host
-    assert is_ip is expected_is_ip
+def test_normalize_domain_target(raw: str, expected_domain: str | None, expect_error: bool):
+    domain, err = normalize_domain_target(raw)
+    assert domain == expected_domain
+    if expect_error:
+        assert err is not None
+    else:
+        assert err is None
 
 
-@pytest.mark.parametrize(
-    ("domain", "expected"),
-    [
-        ("example.com", True),
-        ("sub.domain-01.co.id", True),
-        ("localhost", False),
-        ("-invalid.com", False),
-        ("invalid-.com", False),
-        ("toolong" + "a" * 250 + ".com", False),
-        ("", False),
-    ],
-)
-def test_is_valid_domain(domain: str, expected: bool):
-    assert _is_valid_domain(domain) is expected
+def test_query_dns_sync_mixed_results():
+    class DummyMX:
+        preference = 10
+        exchange = "mail.example.com."
+
+    class DummyTXT:
+        strings = [b"v=spf1 ", b"include:_spf.example.com"]
+
+    def fake_resolve(domain: str, rtype: str):
+        if rtype == "A":
+            return ["93.184.216.34"]
+        if rtype == "AAAA":
+            raise dns.resolver.NoAnswer()
+        if rtype == "MX":
+            return [DummyMX()]
+        if rtype == "NS":
+            raise dns.resolver.NXDOMAIN()
+        if rtype == "TXT":
+            return [DummyTXT()]
+        raise dns.exception.DNSException("unsupported")
+
+    with patch("modules.domain_recon.dns.resolver.Resolver") as mock_resolver_cls:
+        mock_resolver_cls.return_value.resolve.side_effect = fake_resolve
+        findings = _query_dns_sync("example.com")
+
+    by_source = {f.source: f for f in findings}
+    assert set(by_source.keys()) == {"DNS A", "DNS AAAA", "DNS MX", "DNS NS", "DNS TXT"}
+    assert by_source["DNS A"].status == FindingStatus.FOUND
+    assert by_source["DNS A"].metadata["records"] == ["93.184.216.34"]
+    assert by_source["DNS AAAA"].status == FindingStatus.NOT_FOUND
+    assert by_source["DNS MX"].status == FindingStatus.FOUND
+    assert by_source["DNS MX"].metadata["records"] == ["10 mail.example.com"]
+    assert by_source["DNS NS"].status == FindingStatus.NOT_FOUND
+    assert by_source["DNS TXT"].status == FindingStatus.FOUND
+    assert by_source["DNS TXT"].metadata["records"] == ["v=spf1 include:_spf.example.com"]
 
 
-@pytest.mark.asyncio
-async def test_fetch_subdomains_deduplicates_and_strips_wildcard():
-    mock_payload = [
-        {"name_value": "*.example.com\napi.example.com\nEXAMPLE.COM"},
-        {"name_value": "dev.example.com\nunrelated.org"},
-    ]
-    mock_client = MagicMock(spec=httpx.AsyncClient)
-    mock_client.get = AsyncMock(return_value=DummyResponse(200, json_data=mock_payload))
-
-    finding = await _fetch_subdomains(mock_client, "example.com")
-
-    assert finding.status == FindingStatus.FOUND
-    assert finding.source == "crt.sh"
-    assert finding.metadata["total_count"] == 3
-    assert finding.metadata["subdomains"] == [
-        "api.example.com",
-        "dev.example.com",
-        "example.com",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_fetch_subdomains_handles_timeout():
-    mock_client = MagicMock(spec=httpx.AsyncClient)
-    mock_client.get = AsyncMock(side_effect=httpx.TimeoutException("timed out"))
-
-    finding = await _fetch_subdomains(mock_client, "example.com")
-
-    assert finding.status == FindingStatus.ERROR
-    assert "Timeout" in (finding.summary or "")
-
-
-@pytest.mark.asyncio
-async def test_fetch_ip_info_success():
-    mock_payload = {
-        "status": "success",
-        "city": "Surabaya",
-        "country": "Indonesia",
-        "isp": "PT Telkom Indonesia",
-        "as": "AS7713 PT Telekomunikasi Indonesia",
-        "lat": -7.2575,
-        "lon": 112.7521,
+def test_query_whois_sync_handles_dict_and_missing():
+    fake_info = {
+        "domain_name": "EXAMPLE.COM",
+        "registrar": ["Example Registrar Inc."],
+        "creation_date": ["1995-08-14"],
+        "expiration_date": "2027-08-13",
+        "name_servers": ["ns1.example.com", "ns2.example.com"],
     }
-    mock_client = MagicMock(spec=httpx.AsyncClient)
-    mock_client.get = AsyncMock(return_value=DummyResponse(200, json_data=mock_payload))
 
-    finding = await _fetch_ip_info(mock_client, "example.com", "203.0.113.10")
+    with patch("modules.domain_recon.whois.whois", return_value=fake_info):
+        found = _query_whois_sync("example.com")
 
-    assert finding.status == FindingStatus.FOUND
-    assert "Surabaya, Indonesia" in (finding.summary or "")
-    assert finding.metadata["ip"] == "203.0.113.10"
+    assert found.status == FindingStatus.FOUND
+    assert found.metadata["registrar"] == "Example Registrar Inc."
+    assert found.metadata["creation_date"] == "1995-08-14"
+
+    with patch("modules.domain_recon.whois.whois", return_value={}):
+        empty = _query_whois_sync("unknown-domain.example")
+
+    assert empty.status == FindingStatus.NOT_FOUND
 
 
 @pytest.mark.asyncio
-async def test_scan_domain_or_ip_invalid_input():
-    findings = await scan_domain_or_ip("bukan_domain_valid")
+async def test_fetch_subdomains_deduplicates_and_strips_wildcards():
+    mock_client = MagicMock(spec=httpx.AsyncClient)
+    mock_client.get = AsyncMock(
+        return_value=DummyResponse(
+            status_code=200,
+            payload=[
+                {"name_value": "*.example.com\napi.example.com\nOTHER.COM"},
+                {"name_value": "API.EXAMPLE.COM\nexample.com"},
+            ],
+        )
+    )
 
+    finding = await _fetch_subdomains(mock_client, "example.com")
+    assert finding.status == FindingStatus.FOUND
+    assert finding.metadata["subdomains"] == ["api.example.com", "example.com"]
+    assert finding.metadata["total_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_subdomains_timeout():
+    mock_client = MagicMock(spec=httpx.AsyncClient)
+    mock_client.get = AsyncMock(side_effect=httpx.TimeoutException("crt.sh timeout"))
+
+    finding = await _fetch_subdomains(mock_client, "example.com")
+    assert finding.status == FindingStatus.ERROR
+    assert "timeout" in (finding.summary or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_scan_domain_rejects_ip_address():
+    findings = await scan_domain("1.1.1.1")
     assert len(findings) == 1
     assert findings[0].status == FindingStatus.ERROR
-    assert findings[0].source == "Input Validator"
+    assert "ip" in (findings[0].summary or "").lower()
 
 
 @pytest.mark.asyncio
-async def test_scan_domain_or_ip_full_domain_flow():
-    whois_mock_data = {
-        "registrar": "Example Registrar Inc.",
-        "creation_date": "2000-01-01",
-        "expiration_date": "2028-01-01",
-        "name_servers": ["ns1.example.com"],
-        "org": "Example Org",
-        "country": "ID",
-    }
-    dns_mock_data = {
-        "A": ["93.184.216.34"],
-        "NS": ["ns1.example.com"],
-    }
-
-    async def fake_to_thread(func, *args, **kwargs):
-        if func.__name__ == "_lookup_whois":
-            return whois_mock_data
-        if func.__name__ == "_query_dns_records":
-            return dns_mock_data
-        raise AssertionError(f"Fungsi tidak terduga: {func.__name__}")
-
-    async def fake_get(url: str, *args, **kwargs):
-        if "crt.sh" in url:
-            return DummyResponse(200, json_data=[{"name_value": "mail.example.com"}])
-        if "ip-api.com" in url:
-            return DummyResponse(
-                200,
-                json_data={
-                    "status": "success",
-                    "city": "Los Angeles",
-                    "country": "United States",
-                    "isp": "Edgecast",
-                    "as": "AS15133 Edgecast Inc.",
-                },
-            )
-        raise AssertionError(f"URL tidak terduga: {url}")
+async def test_scan_domain_full_flow_with_mocks():
+    mock_dns_findings = [
+        _query_dns_sync("example.com")[0]
+        if False
+        else MagicMock(source="DNS A", status=FindingStatus.FOUND)
+    ]
+    mock_whois_finding = MagicMock(source="WHOIS", status=FindingStatus.FOUND)
+    mock_sub_finding = MagicMock(source="crt.sh", status=FindingStatus.FOUND)
 
     with (
-        patch("modules.domain_recon.asyncio.to_thread", side_effect=fake_to_thread),
-        patch("modules.domain_recon.httpx.AsyncClient") as mock_client_cls,
+        patch("modules.domain_recon._query_dns_sync", return_value=mock_dns_findings),
+        patch("modules.domain_recon._query_whois_sync", return_value=mock_whois_finding),
+        patch("modules.domain_recon._fetch_subdomains", new=AsyncMock(return_value=mock_sub_finding)),
     ):
-        mock_instance = mock_client_cls.return_value.__aenter__.return_value
-        mock_instance.get = AsyncMock(side_effect=fake_get)
+        results = await scan_domain("https://example.com/")
 
-        findings = await scan_domain_or_ip("https://example.com")
-
-    sources = [f.source for f in findings]
-    assert sources == ["WHOIS", "DNS Resolver", "crt.sh", "IP Geolocation"]
-    assert all(f.status == FindingStatus.FOUND for f in findings)
+    assert len(results) == 3
+    assert results[-1].source == "crt.sh"

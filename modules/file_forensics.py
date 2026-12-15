@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from PIL import ExifTags, Image
 from pypdf import PdfReader
@@ -20,7 +20,7 @@ def _to_float(value: Any) -> float:
     if isinstance(value, (tuple, list)) and len(value) == 2:
         num, den = _to_float(value[0]), _to_float(value[1])
         return num / den if den != 0 else 0.0
-    return float(value)
+    return float(cast(float, value))
 
 
 def _to_json_safe(value: Any) -> Any:

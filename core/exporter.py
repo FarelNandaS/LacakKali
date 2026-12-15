@@ -59,7 +59,7 @@ def build_html_report(
         summary_text = html.escape(summary_raw)
 
         if _is_safe_http_url(item.url):
-            safe_url = html.escape(item.url.strip(), quote=True)
+            safe_url = html.escape((item.url or "").strip(), quote=True)
             url_cell = f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{safe_url}</a>'
         else:
             url_cell = f'<span class="muted">{target_text}</span>'
