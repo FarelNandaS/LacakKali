@@ -271,7 +271,9 @@ async def scan_email(raw_email: str) -> list[OSINTFinding]:
             return_exceptions=True,
         )
 
-    if isinstance(gravatar_res, Exception):
+    if isinstance(gravatar_res, BaseException):
+        if not isinstance(gravatar_res, Exception):
+            raise gravatar_res
         findings.append(
             OSINTFinding(
                 module="email_intel",
@@ -285,7 +287,9 @@ async def scan_email(raw_email: str) -> list[OSINTFinding]:
     else:
         findings.append(gravatar_res)
 
-    if isinstance(breach_res, Exception):
+    if isinstance(breach_res, BaseException):
+        if not isinstance(breach_res, Exception):
+            raise breach_res
         findings.append(
             OSINTFinding(
                 module="email_intel",
