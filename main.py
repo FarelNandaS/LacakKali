@@ -254,7 +254,7 @@ def handle_phone_menu() -> None:
         show_banner()
         console.print("[bold yellow]▶ Modul 5: Phone Number Scan[/bold yellow]\n")
         target = Prompt.ask(
-            "Masukkan nomor telepon (contoh: +6281234567890 atau 081234567890, [bold]0[/bold] untuk batal)"
+            "Masukkan nomor telepon atau path file .txt (contoh: 081234567890, +6281234567890, sample_phones.txt; [bold]0[/bold] batal)"
         ).strip()
 
         if target == "0" or not target:
