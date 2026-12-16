@@ -15,7 +15,7 @@ from modules.domain_recon import scan_domain
 from modules.email_intel import scan_email
 from modules.file_forensics import scan_file
 from modules.ip_recon import scan_ip_address
-from modules.phone_recon import scan_phone_number
+from modules.phone_recon import scan_phone_number, scan_phone_file
 from modules.username_recon import scan_username
 
 console = Console()
@@ -263,8 +263,12 @@ def handle_phone_menu() -> None:
 
         clear_screen()
         console.print(Panel.fit(BANNER, border_style="green"))
-        with console.status(f"[bold green]Menganalisis nomor telepon '{target}'...[/bold green]"):
-            findings = asyncio.run(scan_phone_number(target))
+        if target.lower().endswith(".txt") or Path(target.strip('"').strip("'")).is_file():
+            with console.status(f"[bold green]Memproses daftar nomor dari '{target}'...[/bold green]"):
+                findings = asyncio.run(scan_phone_file(target))
+        else:
+            with console.status(f"[bold green]Menganalisis nomor telepon '{target}'...[/bold green]"):
+                findings = asyncio.run(scan_phone_number(target))
 
         next_step = post_scan_actions(
             findings,
