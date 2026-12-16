@@ -1,266 +1,230 @@
 import asyncio
 import hashlib
+import mimetypes
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
-
-from PIL import ExifTags, Image
-from pypdf import PdfReader
+from typing import Any
 
 from core.models import FindingStatus, OSINTFinding
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tiff", ".tif", ".bmp"}
-PDF_EXTENSIONS = {".pdf"}
+try:
+    from PIL import ExifTags, Image
+except ImportError:
+    Image = None
+    ExifTags = None
 
 
-def _to_float(value: Any) -> float:
-    """Mengonversi angka, tuple rasional (num, den), atau objek rasional menjadi float."""
-    if hasattr(value, "numerator") and hasattr(value, "denominator"):
-        denom = float(value.denominator)
-        return float(value.numerator) / denom if denom != 0 else 0.0
-    if isinstance(value, (tuple, list)) and len(value) == 2:
-        num, den = _to_float(value[0]), _to_float(value[1])
-        return num / den if den != 0 else 0.0
-    return float(cast(float, value))
+def _human_size(num_bytes: int) -> str:
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{size:.2f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024.0
+    return f"{num_bytes} B"
 
 
-def _to_json_safe(value: Any) -> Any:
-    """Memastikan nilai metadata aman untuk serialisasi JSON/CSV."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if hasattr(value, "numerator") and hasattr(value, "denominator"):
-        return _to_float(value)
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    if isinstance(value, dict):
-        return {str(k): _to_json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_to_json_safe(item) for item in value]
-    return str(value)
+def _fmt_ts(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def compute_file_hashes(file_path: Path) -> dict[str, str]:
-    """Menghitung hash MD5 dan SHA-256 file secara bertahap."""
-    md5_hasher = hashlib.md5()
-    sha256_hasher = hashlib.sha256()
+def _compute_hashes_sync(file_path: Path) -> dict[str, str]:
+    md5 = hashlib.md5()
+    sha1 = hashlib.sha1()
+    sha256 = hashlib.sha256()
 
     with file_path.open("rb") as f:
-        while chunk := f.read(65536):
-            md5_hasher.update(chunk)
-            sha256_hasher.update(chunk)
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            md5.update(chunk)
+            sha1.update(chunk)
+            sha256.update(chunk)
 
     return {
-        "md5": md5_hasher.hexdigest(),
-        "sha256": sha256_hasher.hexdigest(),
+        "md5": md5.hexdigest(),
+        "sha1": sha1.hexdigest(),
+        "sha256": sha256.hexdigest(),
     }
 
 
-def parse_gps_coordinates(
-    gps_data: dict[str, Any],
-    ref_data: dict[str, Any] | None = None,
-) -> tuple[float, float] | None:
-    """
-    Mengonversi data GPS EXIF (DMS + ref N/S/E/W) menjadi (latitude, longitude) desimal.
-    Mendukung pemanggilan dengan satu dict gabungan atau terpisah dengan ref_data.
-    """
-    if not isinstance(gps_data, dict):
-        return None
+def _extract_image_metadata(file_path: Path) -> dict[str, Any]:
+    if Image is None:
+        return {"available": False, "reason": "Pillow belum terpasang"}
 
-    merged: dict[str, Any] = dict(gps_data)
-    if isinstance(ref_data, dict):
-        merged.update(ref_data)
-
-    lat_dms = merged.get("GPSLatitude")
-    lon_dms = merged.get("GPSLongitude")
-    lat_ref = str(merged.get("GPSLatitudeRef", "")).strip().upper()
-    lon_ref = str(merged.get("GPSLongitudeRef", "")).strip().upper()
-
-    if not lat_dms or not lon_dms or not lat_ref or not lon_ref:
-        return None
-    if len(lat_dms) < 3 or len(lon_dms) < 3:
-        return None
-    if lat_ref not in {"N", "S"} or lon_ref not in {"E", "W"}:
-        return None
-
-    try:
-        lat_deg = _to_float(lat_dms[0])
-        lat_min = _to_float(lat_dms[1])
-        lat_sec = _to_float(lat_dms[2])
-
-        lon_deg = _to_float(lon_dms[0])
-        lon_min = _to_float(lon_dms[1])
-        lon_sec = _to_float(lon_dms[2])
-
-        latitude = lat_deg + (lat_min / 60.0) + (lat_sec / 3600.0)
-        longitude = lon_deg + (lon_min / 60.0) + (lon_sec / 3600.0)
-
-        if lat_ref == "S":
-            latitude = -latitude
-        if lon_ref == "W":
-            longitude = -longitude
-
-        return (round(latitude, 6), round(longitude, 6))
-    except (TypeError, ValueError, ZeroDivisionError):
-        return None
-
-
-def extract_image_metadata(file_path: Path) -> dict[str, Any]:
-    """Mengekstrak dimensi, format, tag EXIF, dan koordinat GPS dari file gambar."""
+    info: dict[str, Any] = {"available": True}
     with Image.open(file_path) as img:
-        width, height = img.size
-        img_format = img.format
-        exif_obj = img.getexif()
+        info["format"] = img.format
+        info["mode"] = img.mode
+        info["width"], info["height"] = img.size
+        if img.info:
+            info["info_keys"] = {
+                str(k): str(v)
+                for k, v in img.info.items()
+                if k != "exif" and not isinstance(v, (bytes, bytearray))
+            }
 
-        exif_tags: dict[str, Any] = {}
-        gps_info_raw: dict[str, Any] = {}
+        exif_data: dict[str, Any] = {}
+        raw_exif = img.getexif()
+        if raw_exif and ExifTags is not None:
+            tag_map = ExifTags.TAGS
+            for tag_id, val in raw_exif.items():
+                tag_name = tag_map.get(tag_id, str(tag_id))
+                if isinstance(val, bytes):
+                    val = val.decode("utf-8", errors="replace").strip("\x00")
+                elif isinstance(val, dict):
+                    val = {str(k): str(v) for k, v in val.items()}
+                exif_data[str(tag_name)] = val
 
-        if exif_obj:
-            for tag_id, raw_val in exif_obj.items():
-                tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
-                if tag_name == "GPSInfo":
-                    try:
-                        gps_ifd = exif_obj.get_ifd(ExifTags.IFD.GPSInfo)
-                    except Exception:
-                        gps_ifd = raw_val
-                    if isinstance(gps_ifd, dict):
-                        for gps_tag_id, gps_val in gps_ifd.items():
-                            gps_tag_name = ExifTags.GPSTAGS.get(gps_tag_id, str(gps_tag_id))
-                            gps_info_raw[gps_tag_name] = _to_json_safe(gps_val)
-                else:
-                    exif_tags[tag_name] = _to_json_safe(raw_val)
+            gps_ifd = raw_exif.get_ifd(ExifTags.IFD.GPSInfo)
+            if gps_ifd:
+                gps_parsed: dict[str, Any] = {}
+                gps_tags = ExifTags.GPSTAGS
+                for g_id, g_val in gps_ifd.items():
+                    gps_parsed[gps_tags.get(g_id, str(g_id))] = str(g_val)
+                exif_data["GPSInfo"] = gps_parsed
 
-        metadata: dict[str, Any] = {
-            "width": width,
-            "height": height,
-            "format": img_format,
-            "exif": exif_tags,
+        info["exif"] = exif_data
+    return info
+
+
+def _format_exif_for_summary(img_meta: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if img_meta.get("format") or (img_meta.get("width") and img_meta.get("height")):
+        dims = f"{img_meta.get('width')}x{img_meta.get('height')}" if img_meta.get("width") else "-"
+        parts.append(f"Format={img_meta.get('format') or '-'}, Dim={dims}, Mode={img_meta.get('mode') or '-'}")
+
+    exif_dict: dict[str, Any] = img_meta.get("exif") or {}
+    for k, v in exif_dict.items():
+        if k == "GPSInfo" and isinstance(v, dict):
+            gps_str = ", ".join(f"{gk}={gv}" for gk, gv in v.items())
+            parts.append(f"GPS({gps_str})")
+        else:
+            parts.append(f"{k}={v}")
+
+    info_keys: dict[str, Any] = img_meta.get("info_keys") or {}
+    if info_keys:
+        info_str = ", ".join(f"{ik}={iv}" for ik, iv in list(info_keys.items())[:8])
+        parts.append(f"Info({info_str})")
+
+    return " | ".join(parts) if parts else "Tidak ada metadata EXIF/info tambahan"
+
+
+def _extract_zip_metadata(file_path: Path) -> dict[str, Any]:
+    if not zipfile.is_zipfile(file_path):
+        return {"available": False, "reason": "Bukan arsip ZIP valid"}
+
+    with zipfile.ZipFile(file_path, "r") as zf:
+        entries = []
+        for item in zf.infolist()[:30]:
+            entries.append(
+                {
+                    "filename": item.filename,
+                    "compress_size": item.compress_size,
+                    "file_size": item.file_size,
+                    "modified": (
+                        f"{item.date_time[0]:04d}-{item.date_time[1]:02d}-{item.date_time[2]:02d} "
+                        f"{item.date_time[3]:02d}:{item.date_time[4]:02d}:{item.date_time[5]:02d}"
+                    ),
+                }
+            )
+        return {
+            "available": True,
+            "entry_count": len(zf.infolist()),
+            "entries_preview": entries,
         }
 
-        if gps_info_raw:
-            metadata["gps"] = gps_info_raw
 
-        coords = parse_gps_coordinates(gps_info_raw)
-        if coords is not None:
-            lat, lon = coords
-            metadata["gps_decimal"] = coords
-            metadata["maps_url"] = f"https://www.google.com/maps?q={lat},{lon}"
+def _analyze_file_sync(file_path: Path) -> list[OSINTFinding]:
+    stat = file_path.stat()
+    mime_type, _ = mimetypes.guess_type(str(file_path))
+    ext = file_path.suffix.lower()
+    hashes = _compute_hashes_sync(file_path)
 
-        return metadata
-
-
-def extract_pdf_metadata(file_path: Path) -> dict[str, Any]:
-    """Mengekstrak jumlah halaman dan metadata dokumen dari file PDF."""
-    reader = PdfReader(str(file_path))
-    raw_doc_info = reader.metadata or {}
-
-    doc_info: dict[str, Any] = {}
-    for key, val in raw_doc_info.items():
-        clean_key = str(key).lstrip("/").lower()
-        doc_info[clean_key] = _to_json_safe(val)
-
-    result: dict[str, Any] = {
-        "pages": len(reader.pages),
-        "document_info": doc_info,
+    base_meta: dict[str, Any] = {
+        "filename": file_path.name,
+        "extension": ext or "(none)",
+        "size_bytes": stat.st_size,
+        "size_human": _human_size(stat.st_size),
+        "mime_type": mime_type or "application/octet-stream",
+        "modified_utc": _fmt_ts(stat.st_mtime),
+        "created_utc": _fmt_ts(stat.st_ctime),
+        **hashes,
     }
 
-    for field in ("title", "author", "subject", "creator", "producer", "creationdate", "moddate"):
-        if field in doc_info:
-            result[field] = doc_info[field]
-
-    return result
-
-
-def _inspect_file_sync(file_path: Path) -> list[OSINTFinding]:
-    target_str = str(file_path)
-    file_size = file_path.stat().st_size
-    ext = file_path.suffix.lower()
-
-    hashes = compute_file_hashes(file_path)
     findings: list[OSINTFinding] = [
         OSINTFinding(
             module="file_forensics",
-            category="file_forensics",
-            target=target_str,
-            source="File Integrity & Hash",
+            category="file_meta",
+            target=str(file_path),
+            source="File Identity",
             status=FindingStatus.FOUND,
-            summary=f"Size: {file_size} bytes | SHA256: {hashes['sha256'][:16]}...",
-            metadata={
-                "file_name": file_path.name,
-                "extension": ext or "(none)",
-                "size_bytes": file_size,
-                **hashes,
-            },
-        )
+            summary=(
+                f"Name={file_path.name} | Ext={ext or '(none)'} | "
+                f"MIME={base_meta['mime_type']} | Size={_human_size(stat.st_size)} ({stat.st_size} B) | "
+                f"Modified={base_meta['modified_utc']} | Created={base_meta['created_utc']}"
+            ),
+            metadata=base_meta,
+        ),
+        OSINTFinding(
+            module="file_forensics",
+            category="file_meta",
+            target=str(file_path),
+            source="File Hashes",
+            status=FindingStatus.FOUND,
+            summary=(
+                f"MD5={hashes['md5']} | "
+                f"SHA1={hashes['sha1']} | "
+                f"SHA256={hashes['sha256']}"
+            ),
+            metadata=hashes,
+        ),
     ]
 
-    if ext in IMAGE_EXTENSIONS:
-        try:
-            img_meta = extract_image_metadata(file_path)
-            gps_decimal = img_meta.get("gps_decimal")
-            summary = f"{img_meta['width']}x{img_meta['height']} ({img_meta.get('format') or ext})"
-            if gps_decimal:
-                summary += f" | GPS: {gps_decimal[0]}, {gps_decimal[1]}"
-
+    try:
+        if ext in {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif"}:
+            img_meta = _extract_image_metadata(file_path)
             findings.append(
                 OSINTFinding(
                     module="file_forensics",
-                    category="file_forensics",
-                    target=target_str,
-                    source="Image EXIF / Forensics",
-                    status=FindingStatus.FOUND,
-                    url=img_meta.get("maps_url"),
-                    summary=summary,
+                    category="file_meta",
+                    target=str(file_path),
+                    source="Image & EXIF Metadata",
+                    status=FindingStatus.FOUND if img_meta.get("available") else FindingStatus.UNKNOWN,
+                    summary=(
+                        _format_exif_for_summary(img_meta)
+                        if img_meta.get("available")
+                        else str(img_meta.get("reason", "Metadata gambar tidak tersedia"))
+                    ),
                     metadata=img_meta,
                 )
             )
-        except Exception as exc:
+        elif ext in {".zip", ".docx", ".xlsx", ".pptx", ".apk", ".jar"}:
+            zip_meta = _extract_zip_metadata(file_path)
+            entries = zip_meta.get("entries_preview") or []
+            entry_names = ", ".join(e["filename"] for e in entries[:10])
+            extra = f" (preview: {entry_names})" if entry_names else ""
             findings.append(
                 OSINTFinding(
                     module="file_forensics",
-                    category="file_forensics",
-                    target=target_str,
-                    source="Image EXIF / Forensics",
-                    status=FindingStatus.ERROR,
-                    summary=f"Gagal mengekstrak metadata gambar: {type(exc).__name__}",
+                    category="file_meta",
+                    target=str(file_path),
+                    source="Archive / OOXML Structure",
+                    status=FindingStatus.FOUND if zip_meta.get("available") else FindingStatus.NOT_FOUND,
+                    summary=f"Entries={zip_meta.get('entry_count', 0)}{extra}",
+                    metadata=zip_meta,
                 )
             )
-
-    elif ext in PDF_EXTENSIONS:
-        try:
-            pdf_meta = extract_pdf_metadata(file_path)
-            author = pdf_meta.get("author") or "-"
-            title = pdf_meta.get("title") or "-"
-            findings.append(
-                OSINTFinding(
-                    module="file_forensics",
-                    category="file_forensics",
-                    target=target_str,
-                    source="PDF Metadata",
-                    status=FindingStatus.FOUND,
-                    summary=f"Halaman: {pdf_meta['pages']} | Author: {author} | Title: {title}",
-                    metadata=pdf_meta,
-                )
-            )
-        except Exception as exc:
-            findings.append(
-                OSINTFinding(
-                    module="file_forensics",
-                    category="file_forensics",
-                    target=target_str,
-                    source="PDF Metadata",
-                    status=FindingStatus.ERROR,
-                    summary=f"Gagal membaca metadata PDF: {type(exc).__name__}",
-                )
-            )
-
-    else:
+    except Exception as exc:
         findings.append(
             OSINTFinding(
                 module="file_forensics",
-                category="file_forensics",
-                target=target_str,
-                source="Format Parser",
-                status=FindingStatus.UNKNOWN,
-                summary=f"Ekstensi '{ext or 'tanpa ekstensi'}' belum memiliki parser metadata khusus; hash tetap dihitung",
+                category="file_meta",
+                target=str(file_path),
+                source="Format Metadata Parser",
+                status=FindingStatus.ERROR,
+                summary=f"Gagal mengekstrak metadata khusus ({ext}): {type(exc).__name__}",
             )
         )
 
@@ -268,31 +232,21 @@ def _inspect_file_sync(file_path: Path) -> list[OSINTFinding]:
 
 
 async def scan_file(raw_path: str) -> list[OSINTFinding]:
-    """Entry point asinkron untuk menganalisis file lokal."""
+    """Entry point asinkron untuk forensik & metadata sebuah file."""
     cleaned = raw_path.strip().strip('"').strip("'")
-    if not cleaned:
+    path = Path(cleaned)
+
+    if not cleaned or not path.exists() or not path.is_file():
         return [
             OSINTFinding(
                 module="file_forensics",
-                category="file_forensics",
-                target=raw_path,
-                source="Input Validator",
+                category="file_meta",
+                target=cleaned or raw_path,
+                source="File Validator",
                 status=FindingStatus.ERROR,
-                summary="Path file tidak boleh kosong",
+                summary="File tidak ditemukan atau bukan file reguler",
             )
         ]
 
-    file_path = Path(cleaned)
-    if not file_path.exists() or not file_path.is_file():
-        return [
-            OSINTFinding(
-                module="file_forensics",
-                category="file_forensics",
-                target=cleaned,
-                source="File System",
-                status=FindingStatus.ERROR,
-                summary="File tidak ditemukan atau bukan file yang valid",
-            )
-        ]
-
-    return await asyncio.to_thread(_inspect_file_sync, file_path)
+    resolved = path.resolve()
+    return await asyncio.to_thread(_analyze_file_sync, resolved)
